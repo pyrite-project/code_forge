@@ -16,6 +16,7 @@ import 'package:vector_math/vector_math_64.dart' show Vector3;
 
 import '../code_forge.dart';
 import '../src/rust/api/editor.dart';
+import './popup_layout.dart';
 import './root_overlay_portal.dart';
 import './syntax_highlighter.dart';
 
@@ -50,6 +51,15 @@ const double kOverlayPadding = 8.0;
 /// a narrower editor it has nowhere to go but on top of the list, and covering
 /// the items being chosen from is worse than showing no details at all.
 const double kCompletionDetailsWidth = 420.0;
+
+/// Space kept between the completion list and the documentation pane beside
+/// it, on whichever side of the list the pane opens.
+///
+/// They are two separate cards with rounded corners of their own, so they read
+/// as two popups rather than one split down the middle. A side of the list
+/// counts as having room for the pane when it holds the pane's full width
+/// *and* this gap.
+const double kCompletionDetailsGap = 10.0;
 
 /// Keys the platform IME must receive while it owns a composition (marked
 /// text) in the editor: candidate navigation, paging and dismissal.
@@ -4288,7 +4298,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
 
                               return Positioned.fill(
                                 child: CustomSingleChildLayout(
-                                  delegate: _AnchoredPopupLayoutDelegate(
+                                  delegate: AnchoredPopupLayoutDelegate(
                                     anchorY: offset.dy,
                                     left: adjustedLeft,
                                     positionAbove: shouldPositionAbove,
@@ -4676,30 +4686,52 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                       adjustedLeft +
                                           suggestionWidth +
                                           kCompletionDetailsWidth +
-                                          10 <=
+                                          kCompletionDetailsGap <=
                                       overlayBounds.right;
                                   final detailsFitLeft =
                                       adjustedLeft -
                                           kCompletionDetailsWidth -
-                                          10 >=
+                                          kCompletionDetailsGap >=
                                       overlayBounds.left;
-                                  return Stack(
-                                    children: [
-                                      Positioned.fill(
-                                        child: CustomSingleChildLayout(
-                                          delegate: _AnchoredPopupLayoutDelegate(
-                                            anchorY: offset.dy,
-                                            left: adjustedLeft,
-                                            positionAbove: shouldPositionAbove,
-                                            // Below the caret the popup has to
-                                            // clear the caret's own line
-                                            // before it reads as attached.
-                                            gapBelow: fontSize + 10,
-                                            gapAbove: 10,
-                                            maxWidth: suggestionWidth,
-                                            minWidth: 70,
-                                            maxHeight: availableHeight,
-                                          ),
+                                  final detailsSide = detailsFitRight
+                                      ? CompletionDetailsSide.right
+                                      : detailsFitLeft
+                                      ? CompletionDetailsSide.left
+                                      : null;
+                                  final showDetails =
+                                      _selectedSuggestionMd != null &&
+                                      _lspSignatureNotifier.value == null &&
+                                      detailsSide != null;
+                                  return Positioned.fill(
+                                    child: CustomMultiChildLayout(
+                                      delegate: CompletionPopupLayoutDelegate(
+                                        list: AnchoredPopupLayoutDelegate(
+                                          anchorY: offset.dy,
+                                          left: adjustedLeft,
+                                          positionAbove: shouldPositionAbove,
+                                          // Below the caret the popup has to
+                                          // clear the caret's own line
+                                          // before it reads as attached.
+                                          gapBelow: fontSize + 10,
+                                          gapAbove: 10,
+                                          maxWidth: suggestionWidth,
+                                          minWidth: 70,
+                                          maxHeight: availableHeight,
+                                        ),
+                                        detailsSide: detailsSide,
+                                        detailsGap: kCompletionDetailsGap,
+                                        detailsMinWidth: 70,
+                                        detailsMaxWidth:
+                                            kCompletionDetailsWidth,
+                                        detailsMaxHeight: 400.0,
+                                        // The pane's room is the editor's,
+                                        // not the overlay's, as for the list.
+                                        viewportHeight: popupHeight,
+                                        bottomGap: popupBottomGap,
+                                      ),
+                                      children: [
+                                        LayoutId(
+                                          id: CompletionPopupChild.list,
                                           child: Card(
                                             shape: _suggestionStyle.shape,
                                             elevation:
@@ -5089,169 +5121,106 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                             ),
                                           ),
                                         ),
-                                      ),
-                                      if (_selectedSuggestionMd != null &&
-                                          _lspSignatureNotifier.value == null &&
-                                          (detailsFitRight || detailsFitLeft))
-                                        Builder(
-                                          builder: (_) {
-                                            // The documentation sits beside the
-                                            // completion list, so it is
-                                            // anchored to the list's own top
-                                            // edge rather than to the caret,
-                                            // and it is laid out with the same
-                                            // anchored delegate. A `top:` here
-                                            // would be measured against the
-                                            // whole overlay box, which is what
-                                            // used to throw this popup off the
-                                            // editor.
-                                            //
-                                            // It follows the list to the side
-                                            // the list opened on: docs left
-                                            // below the caret while the list
-                                            // flipped above it had no room left
-                                            // in the editor and collapsed.
-                                            final documentationAbove =
-                                                shouldPositionAbove;
-                                            final documentationTop =
-                                                documentationAbove
-                                                ? offset.dy - 10
-                                                : offset.dy + fontSize + 10;
-                                            final documentationLeft =
-                                                detailsFitRight
-                                                ? adjustedLeft + suggestionWidth
-                                                : adjustedLeft -
-                                                      kCompletionDetailsWidth -
-                                                      10;
-                                            return Positioned.fill(
-                                              child: CustomSingleChildLayout(
-                                                delegate: _AnchoredPopupLayoutDelegate(
-                                                  anchorY: documentationTop,
-                                                  left: documentationLeft,
-                                                  positionAbove:
-                                                      documentationAbove,
-                                                  gapBelow: 0,
-                                                  gapAbove: 10,
-                                                  maxWidth:
-                                                      kCompletionDetailsWidth,
-                                                  minWidth: 70,
-                                                  // Same rule as the list
-                                                  // beside it: the room is
-                                                  // the editor's, not the
-                                                  // overlay's.
-                                                  maxHeight: min(
-                                                    400.0,
-                                                    max(
-                                                      0.0,
-                                                      documentationAbove
-                                                          ? documentationTop -
-                                                                10
-                                                          : popupHeight -
-                                                                documentationTop -
-                                                                popupBottomGap,
-                                                    ),
-                                                  ),
+                                        if (showDetails)
+                                          LayoutId(
+                                            id: CompletionPopupChild.details,
+                                            child: Card(
+                                              color: _hoverDetailsStyle
+                                                  .backgroundColor,
+                                              shape: _hoverDetailsStyle.shape,
+                                              clipBehavior: Clip.antiAlias,
+                                              child: Padding(
+                                                padding: EdgeInsets.all(
+                                                  _selectedSuggestionMd!
+                                                          .trim()
+                                                          .isEmpty
+                                                      ? 0
+                                                      : kOverlayPadding,
                                                 ),
-                                                child: Card(
-                                                  color: _hoverDetailsStyle
-                                                      .backgroundColor,
-                                                  shape:
-                                                      _hoverDetailsStyle.shape,
-                                                  clipBehavior: Clip.antiAlias,
-                                                  child: Padding(
-                                                    padding: EdgeInsets.all(
-                                                      _selectedSuggestionMd!
-                                                              .trim()
-                                                              .isEmpty
-                                                          ? 0
-                                                          : kOverlayPadding,
-                                                    ),
-                                                    child: PopupScrollConfiguration(
-                                                      child: RawScrollbar(
-                                                        interactive: true,
-                                                        controller:
-                                                            completionScrlCtrl,
-                                                        thumbVisibility: true,
-                                                        thumbColor:
-                                                            _editorTheme['root']!
-                                                                .color!
-                                                                .withAlpha(100),
-                                                        child: SingleChildScrollView(
-                                                          controller:
-                                                              completionScrlCtrl,
-                                                          child: MarkdownBlock(
-                                                            data:
-                                                                _selectedSuggestionMd!,
-                                                            generator: MarkdownGenerator(
-                                                              linesMargin:
-                                                                  EdgeInsets.only(
-                                                                    top:
-                                                                        kCodeBlockGap,
+                                                child: PopupScrollConfiguration(
+                                                  child: RawScrollbar(
+                                                    interactive: true,
+                                                    controller:
+                                                        completionScrlCtrl,
+                                                    thumbVisibility: true,
+                                                    thumbColor:
+                                                        _editorTheme['root']!
+                                                            .color!
+                                                            .withAlpha(100),
+                                                    child: SingleChildScrollView(
+                                                      controller:
+                                                          completionScrlCtrl,
+                                                      child: MarkdownBlock(
+                                                        data:
+                                                            _selectedSuggestionMd!,
+                                                        generator: MarkdownGenerator(
+                                                          linesMargin:
+                                                              EdgeInsets.only(
+                                                                top:
+                                                                    kCodeBlockGap,
+                                                              ),
+                                                          richTextBuilder:
+                                                              _popupRichText,
+                                                          generators: [
+                                                            overlayInlineCodeGenerator(
+                                                              outer:
+                                                                  _overlayBorderRadius,
+                                                              gap:
+                                                                  kOverlayPadding,
+                                                              theme:
+                                                                  _editorTheme,
+                                                              textStyle:
+                                                                  _hoverDetailsStyle
+                                                                      .textStyle,
+                                                              fallbackColor:
+                                                                  _overlayForeground,
+                                                            ),
+                                                          ],
+                                                        ),
+                                                        config: MarkdownConfig.darkConfig.copy(
+                                                          configs: [
+                                                            ...overlayHeadingConfigs(
+                                                              foreground:
+                                                                  _overlayForeground,
+                                                            ),
+                                                            PConfig(
+                                                              textStyle:
+                                                                  _hoverDetailsStyle
+                                                                      .textStyle,
+                                                            ),
+                                                            overlayCodeBlockConfig(
+                                                              outer:
+                                                                  _overlayBorderRadius,
+                                                              gap:
+                                                                  kOverlayPadding,
+                                                              theme:
+                                                                  _editorTheme,
+                                                              textStyle:
+                                                                  _hoverDetailsStyle
+                                                                      .textStyle,
+                                                              styleNotMatched:
+                                                                  TextStyle(
+                                                                    color: _editorTheme['root']!
+                                                                        .color,
                                                                   ),
-                                                              richTextBuilder:
-                                                                  _popupRichText,
-                                                              generators: [
-                                                                overlayInlineCodeGenerator(
-                                                                  outer:
-                                                                      _overlayBorderRadius,
-                                                                  gap:
-                                                                      kOverlayPadding,
-                                                                  theme:
-                                                                      _editorTheme,
-                                                                  textStyle:
-                                                                      _hoverDetailsStyle
-                                                                          .textStyle,
-                                                                  fallbackColor:
-                                                                      _overlayForeground,
-                                                                ),
-                                                              ],
+                                                              language:
+                                                                  _controller
+                                                                      .lspConfig
+                                                                      ?.languageId
+                                                                      .toLowerCase() ??
+                                                                  'dart',
                                                             ),
-                                                            config: MarkdownConfig.darkConfig.copy(
-                                                              configs: [
-                                                                ...overlayHeadingConfigs(
-                                                                  foreground:
-                                                                      _overlayForeground,
-                                                                ),
-                                                                PConfig(
-                                                                  textStyle:
-                                                                      _hoverDetailsStyle
-                                                                          .textStyle,
-                                                                ),
-                                                                overlayCodeBlockConfig(
-                                                                  outer:
-                                                                      _overlayBorderRadius,
-                                                                  gap:
-                                                                      kOverlayPadding,
-                                                                  theme:
-                                                                      _editorTheme,
-                                                                  textStyle:
-                                                                      _hoverDetailsStyle
-                                                                          .textStyle,
-                                                                  styleNotMatched:
-                                                                      TextStyle(
-                                                                        color: _editorTheme['root']!
-                                                                            .color,
-                                                                      ),
-                                                                  language:
-                                                                      _controller
-                                                                          .lspConfig
-                                                                          ?.languageId
-                                                                          .toLowerCase() ??
-                                                                      'dart',
-                                                                ),
-                                                              ],
-                                                            ),
-                                                          ),
+                                                          ],
                                                         ),
                                                       ),
                                                     ),
                                                   ),
                                                 ),
                                               ),
-                                            );
-                                          },
-                                        ),
-                                    ],
+                                            ),
+                                          ),
+                                      ],
+                                    ),
                                   );
                                 },
                               );
@@ -5341,7 +5310,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                           // anchor and the gap.
                           return Positioned.fill(
                             child: CustomSingleChildLayout(
-                              delegate: _AnchoredPopupLayoutDelegate(
+                              delegate: AnchoredPopupLayoutDelegate(
                                 anchorY: position.dy,
                                 gapAbove: gapAbove,
                                 gapBelow: gapBelow,
@@ -5735,7 +5704,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
 
                           return Positioned.fill(
                             child: CustomSingleChildLayout(
-                              delegate: _AnchoredPopupLayoutDelegate(
+                              delegate: AnchoredPopupLayoutDelegate(
                                 anchorY: offset.dy,
                                 left: max(0, offset.dx),
                                 positionAbove: showAbove,
@@ -14674,116 +14643,6 @@ class _BracketEntry {
   final String char;
   final int line;
   _BracketEntry(this.char, this.line);
-}
-
-/// Places an in-editor popup relative to an anchor line.
-///
-/// Every popup the editor hosts -- LSP hover, completion, code action and
-/// signature help -- positions itself through this delegate, so they all
-/// anchor the same way and cannot drift apart again.
-///
-/// Anchoring with `Positioned(bottom: ..)` is what these popups used to do, and
-/// it was wrong. `Positioned` measures from the bottom of whatever box it is
-/// laid out in, and a popup hosted in the root overlay sits in a box that is
-/// taller than the editor viewport. Every pixel of that difference landed on
-/// the popup's position, so flipping a popup above its anchor pushed it
-/// hundreds of pixels down -- far enough to look like the editor itself had
-/// scrolled away. Deriving the offset from the anchor plus the child's own
-/// laid-out height keeps the popup glued to the anchor no matter how tall the
-/// surrounding box is.
-class _AnchoredPopupLayoutDelegate extends SingleChildLayoutDelegate {
-  const _AnchoredPopupLayoutDelegate({
-    required this.anchorY,
-    required this.left,
-    required this.positionAbove,
-    this.gapBelow = 0,
-    this.gapAbove = 0,
-    this.maxWidth,
-    this.minWidth = 0,
-    this.maxHeight,
-  });
-
-  /// Anchor line, in the editor viewport's coordinates.
-  final double anchorY;
-
-  /// Left edge of the popup, in the editor viewport's coordinates.
-  ///
-  /// Callers clamp this against the overlay bounds themselves, because the
-  /// popup width is a caller decision: the completion documentation popup, for
-  /// instance, is positioned against the width of the list beside it.
-  final double left;
-
-  /// Whether the popup is shown above the anchor instead of below it.
-  final bool positionAbove;
-
-  /// Gap kept between the anchor and the popup when shown below it.
-  ///
-  /// Larger than [gapAbove] for a popup anchored to the caret's top edge: below
-  /// the anchor the caret's own line is still there, so the popup has to clear
-  /// the line height as well.
-  final double gapBelow;
-
-  /// Gap kept between the anchor and the popup when shown above it.
-  final double gapAbove;
-
-  /// Preferred popup width, or null to let the child size itself.
-  final double? maxWidth;
-
-  /// Minimum popup width, so a narrow popup does not collapse.
-  final double minWidth;
-
-  /// Upper bound on the popup height.
-  ///
-  /// Callers pass the room actually available on the chosen side of the
-  /// anchor, so a popup that flipped above the anchor is never taller than the
-  /// space it has.
-  final double? maxHeight;
-
-  @override
-  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
-    final child = constraints.loosen();
-    return child.copyWith(
-      minWidth: minWidth,
-      maxWidth: maxWidth ?? child.maxWidth,
-      maxHeight: maxHeight ?? child.maxHeight,
-    );
-  }
-
-  @override
-  Size getSize(BoxConstraints constraints) => constraints.biggest;
-
-  @override
-  Offset getPositionForChild(Size size, Size childSize) => Offset(
-    left,
-    // The vertical offset is derived from the anchor line alone. Deriving it
-    // from `size.height` (the height of whatever box the popup happens to be
-    // laid out in) instead inverts the relationship: the lower the anchor, the
-    // higher the popup.
-    positionAbove
-        // Bottom edge sits `gapAbove` above the anchor line.
-        ? max(0, anchorY - gapAbove - childSize.height)
-        // Top edge sits `gapBelow` below the anchor line.
-        //
-        // Deliberately not clamped against `size.height - childSize.height`.
-        // That clamp slid an over-tall popup up until its bottom met the box,
-        // which put a completion list on top of the very caret line it was
-        // anchored to. Callers bound the child with `maxHeight` derived from
-        // the room on the chosen side, so the popup fits without any slide;
-        // if one ever does not fit, overflowing the box is the lesser evil --
-        // it never hides the line being edited.
-        : anchorY + gapBelow,
-  );
-
-  @override
-  bool shouldRelayout(_AnchoredPopupLayoutDelegate oldDelegate) =>
-      oldDelegate.anchorY != anchorY ||
-      oldDelegate.left != left ||
-      oldDelegate.positionAbove != positionAbove ||
-      oldDelegate.gapBelow != gapBelow ||
-      oldDelegate.gapAbove != gapAbove ||
-      oldDelegate.maxWidth != maxWidth ||
-      oldDelegate.minWidth != minWidth ||
-      oldDelegate.maxHeight != maxHeight;
 }
 
 class _HoverDividerNode extends SpanNode {
