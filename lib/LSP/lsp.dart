@@ -332,6 +332,11 @@ sealed class LspConfig {
             'properties': ['documentation', 'detail', 'additionalTextEdits'],
           },
           'snippetSupport': false,
+          // Servers only send `labelDetails` when the client says it can
+          // render them. Without this flag, ty and the ruff family merge the
+          // auto-import hint into `label` itself ("name (import module)"),
+          // which would then leak into the buffer when the item is accepted.
+          'labelDetailsSupport': true,
         },
       };
     }
@@ -606,6 +611,7 @@ sealed class LspConfig {
         final List<String>? importUriList = importUris != null
             ? (importUris as List).map((e) => e.toString()).toList()
             : null;
+        final labelDetails = item['labelDetails'];
 
         completion.add(
           LspCompletion(
@@ -615,6 +621,8 @@ sealed class LspConfig {
               orElse: () => CompletionItemType.text,
             ),
             importUri: importUriList,
+            labelDetail: labelDetails?['detail']?.toString(),
+            labelDescription: labelDetails?['description']?.toString(),
             reference: item["data"]?["ref"],
             completionItem: item,
           ),
@@ -1645,6 +1653,14 @@ class LspCompletion {
   /// [importUri] provides the URI needed to import the file where the referenced item is defined.
   final List<String>? importUri;
 
+  /// The `labelDetails.detail` sent by the server, shown dimmed after the
+  /// label — for auto-import items ty sends " (import module)" here.
+  final String? labelDetail;
+
+  /// The `labelDetails.description` sent by the server, rendered like
+  /// VS Code's right-aligned description column.
+  final String? labelDescription;
+
   /// The raw completion details returned by the LSP server.
   Map<String, dynamic> completionItem;
 
@@ -1654,11 +1670,67 @@ class LspCompletion {
     required this.completionItem,
     this.reference,
     this.importUri,
+    this.labelDetail,
+    this.labelDescription,
   }) : icon = Icon(
          completionItemIcons[itemType]!.icon,
          color: completionItemIcons[itemType]!.color,
          size: 18,
        );
+
+  static final RegExp _autoImportLabelSuffix = RegExp(r'\s*\(import [^()]*\)$');
+
+  /// The plain text to put in the buffer when this item is accepted.
+  ///
+  /// Servers keep the inserted text in `insertText` (or `textEdit.newText`)
+  /// while `label` may carry display-only decoration: ty merges the
+  /// auto-import hint into the label when the client lacks label-details
+  /// support, so accepting the label verbatim would write
+  /// `name (import module)` into the document. Prefer the plain insert text,
+  /// and as a fallback strip that suffix from the label. Snippet bodies
+  /// (`insertTextFormat: 2` or `${...}` placeholders) are not safe to insert
+  /// raw here, so they fall through to the cleaned label like before.
+  String get insertionText {
+    final isSnippet = completionItem['insertTextFormat'] == 2;
+    if (!isSnippet) {
+      final insert = completionItem['insertText'];
+      if (insert is String && insert.isNotEmpty && !insert.contains(r'${')) {
+        return insert;
+      }
+      final edit = completionItem['textEdit'];
+      final newText = edit is Map ? edit['newText'] : null;
+      if (newText is String &&
+          newText.isNotEmpty &&
+          !newText.contains(r'${')) {
+        return newText;
+      }
+    }
+    return label.replaceFirst(_autoImportLabelSuffix, '');
+  }
+
+  /// The dimmed detail text shown at the end of the popup row, if any.
+  String? get displayDetail {
+    final uri = importUri;
+    if (uri != null && uri.isNotEmpty) return uri[0];
+    final detail = labelDetail?.trim();
+    if (detail != null && detail.isNotEmpty) return detail;
+    final description = labelDescription?.trim();
+    if (description != null && description.isNotEmpty) return description;
+    return null;
+  }
+
+  /// LSP `additionalTextEdits` shipped alongside the item — the auto-import
+  /// statement servers like ty and pylsp's rope autoimport attach to every
+  /// auto-import completion. Empty when the server defers them to
+  /// `completionItem/resolve` or sends none.
+  List<Map<String, dynamic>> get additionalTextEdits {
+    final edits = completionItem['additionalTextEdits'];
+    if (edits is! List) return const [];
+    return edits
+        .whereType<Map>()
+        .map((edit) => Map<String, dynamic>.from(edit))
+        .toList();
+  }
 
   Map<String, dynamic> toJson() => completionItem;
 

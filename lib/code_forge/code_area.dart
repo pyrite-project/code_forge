@@ -1021,7 +1021,10 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
   bool _snippetsActive = false, _hoverSetByTap = false;
   int _prevSnippetTextLength = 0, _semanticTokensVersion = 0;
   List<LspSemanticToken>? _semanticTokens;
-  List<Map<String, dynamic>> _extraText = [];
+  /// Edits learned from `completionItem/resolve`, keyed per suggestion, so
+  /// accepting an item applies exactly its own auto-import edits — never
+  /// another item's left over from an earlier highlight.
+  final Map<String, List<Map<String, dynamic>>> _suggestionEditsCache = {};
   int _sugSelIndex = 0, _actionSelIndex = 0;
   String? _selectedSuggestionMd;
   Timer? _hoverTimer, _semanticTokenTimer, _hoverRequestTimer;
@@ -1453,6 +1456,18 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
       return 'lsp|$label|$id|$sort|$source|$importUri';
     }
     return 'str|${item.toString()}';
+  }
+
+  /// The auto-import edits to apply when [item] is accepted: the ones the
+  /// server shipped with the completion response first, then anything
+  /// `completionItem/resolve` returned for this exact item. Derived from the
+  /// accepted item itself so a stale highlight never donates its edits.
+  List<Map<String, dynamic>> _acceptedExtraEdits(dynamic item) {
+    if (item is! LspCompletion) return const [];
+    final raw = item.additionalTextEdits;
+    if (raw.isNotEmpty) return raw;
+    return _suggestionEditsCache[_getSuggestionCacheKey(item)] ??
+        const <Map<String, dynamic>>[];
   }
 
   void _onCodeActionPopupOpened() {
@@ -3641,13 +3656,25 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                                               .enter:
                                                           case LogicalKeyboardKey
                                                               .tab:
+                                                            final acceptedItem =
+                                                                suggestions[
+                                                                    _sugSelIndex.clamp(
+                                                                      0,
+                                                                      suggestions
+                                                                              .length -
+                                                                          1,
+                                                                    )];
                                                             _controller.runAsSingleUndo(() async {
                                                               _acceptSuggestion();
-                                                              if (_extraText
+                                                              final extraEdits =
+                                                                  _acceptedExtraEdits(
+                                                                    acceptedItem,
+                                                                  );
+                                                              if (extraEdits
                                                                   .isNotEmpty) {
                                                                 await _controller
                                                                     .applyWorkspaceEdit(
-                                                                      _extraText,
+                                                                      extraEdits,
                                                                     );
                                                               }
                                                             });
@@ -4803,33 +4830,28 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                                             setState(() {
                                                               final edits =
                                                                   data['additionalTextEdits'];
-                                                              if (edits
-                                                                  is List) {
-                                                                try {
-                                                                  _extraText = edits
-                                                                      .map(
-                                                                        (e) =>
-                                                                            Map<
-                                                                              String,
-                                                                              dynamic
-                                                                            >.from(
-                                                                              e
-                                                                                  as Map,
-                                                                            ),
-                                                                      )
-                                                                      .toList();
-                                                                } catch (_) {
-                                                                  _extraText = edits
-                                                                      .cast<
-                                                                        Map<
-                                                                          String,
-                                                                          dynamic
-                                                                        >
-                                                                      >();
-                                                                }
-                                                              } else {
-                                                                _extraText = [];
-                                                              }
+                                                              _suggestionEditsCache[key] =
+                                                                  edits is List
+                                                                  ? edits
+                                                                        .whereType<
+                                                                          Map
+                                                                        >()
+                                                                        .map(
+                                                                          (
+                                                                            e,
+                                                                          ) => Map<
+                                                                            String,
+                                                                            dynamic
+                                                                          >.from(
+                                                                            e,
+                                                                          ),
+                                                                        )
+                                                                        .toList()
+                                                                  : const <
+                                                                      Map<
+                                                                        String,
+                                                                        dynamic
+                                                                      >>[];
                                                               _suggestionDetailsCache[key] =
                                                                   mdText;
                                                               _selectedSuggestionMd =
@@ -4950,7 +4972,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                                                 final text =
                                                                     item
                                                                         is LspCompletion
-                                                                    ? item.label
+                                                                    ? item.insertionText
                                                                     : item
                                                                           as String;
                                                                 _controller.runAsSingleUndo(() async {
@@ -4960,11 +4982,15 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                                                         replaceTypedChar:
                                                                             true,
                                                                       );
-                                                                  if (_extraText
+                                                                  final extraEdits =
+                                                                      _acceptedExtraEdits(
+                                                                        item,
+                                                                      );
+                                                                  if (extraEdits
                                                                       .isNotEmpty) {
                                                                     await _controller
                                                                         .applyWorkspaceEdit(
-                                                                          _extraText,
+                                                                          extraEdits,
                                                                         );
                                                                   }
                                                                 });
@@ -5026,7 +5052,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                                                             .ellipsis,
                                                                   ),
                                                                 ),
-                                                                if (item.importUri?[0] !=
+                                                                if (item.displayDetail !=
                                                                     null) ...[
                                                                   const SizedBox(
                                                                     width: 8,
@@ -5034,7 +5060,7 @@ class _CodeForgeState extends State<CodeForge> with TickerProviderStateMixin {
                                                                   Expanded(
                                                                     flex: 2,
                                                                     child: Text(
-                                                                      item.importUri![0],
+                                                                      item.displayDetail!,
                                                                       style:
                                                                           _suggestionStyle
                                                                               .detailTextStyle ??

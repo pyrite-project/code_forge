@@ -1705,11 +1705,16 @@ class CodeForgeController implements DeltaTextInputClient {
   /// suggestion to accept. For desktop/non-mobile, uses the provided [selectedIndex].
   ///
   /// The method handles different suggestion types:
-  /// - [LspCompletion]: Uses the label property
+  /// - [LspCompletion]: Uses the plain insert text ([LspCompletion.insertionText])
   /// - [Map]: Uses 'insertText' or 'label' key
   /// - [String]: Uses the string directly
   ///
   /// After accepting, clears the suggestions and resets the selection index.
+  ///
+  /// This inserts only the item's own text. The auto-import
+  /// `additionalTextEdits` are applied by the popup layer (see
+  /// `CodeForgeState._acceptedExtraEdits`), which knows the resolve cache;
+  /// applying them here too would write the import statement twice.
   ///
   /// Parameters:
   /// - [selectedIndex]: The index of the selected suggestion for desktop/non-mobile.
@@ -1734,7 +1739,9 @@ class CodeForgeController implements DeltaTextInputClient {
 
   String _extractSuggestionText(dynamic suggestion) {
     if (suggestion is LspCompletion) {
-      return suggestion.label;
+      // Plain insert text, not the label: the label can carry display-only
+      // decoration such as ty's " (import module)" auto-import hint.
+      return suggestion.insertionText;
     }
     if (suggestion is Map) {
       final dynamic insertText =
@@ -3567,7 +3574,20 @@ class CodeForgeController implements DeltaTextInputClient {
             currentlySelectedSuggestion != null) {
           final sugg = suggestionsNotifier.value![currentlySelectedSuggestion!];
           final text = _extractSuggestionText(sugg);
-          insertAtCurrentCursor(text, replaceTypedChar: true);
+          if (text.isNotEmpty) {
+            // Auto-import completions carry the `import` line as
+            // additionalTextEdits; insert and apply them as one undo step,
+            // mirroring the popup's tap and Enter acceptance.
+            final extraEdits = sugg is LspCompletion
+                ? sugg.additionalTextEdits
+                : const <Map<String, dynamic>>[];
+            runAsSingleUndo(() async {
+              insertAtCurrentCursor(text, replaceTypedChar: true);
+              if (extraEdits.isNotEmpty) {
+                await applyWorkspaceEdit(extraEdits);
+              }
+            });
+          }
           suggestionsNotifier.value = null;
           currentlySelectedSuggestion = null;
           callSignatureHelp();
