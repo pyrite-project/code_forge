@@ -14143,12 +14143,12 @@ class _CodeFieldRenderer extends RenderBox implements MouseTrackerAnnotation {
         _lastMouseDownPosition = event.position;
         _dtap.onDoubleTap = () {
           if (_doubleTapMaySelectWord(event, previousMouseDown)) {
+            // Touch users expect the context menu on long press, not on a
+            // double tap: a double tap only selects the word, and the menu
+            // arrives on the long press's pointer-up (see the
+            // `_longPressSelection` branch). Opening it here would stack a
+            // menu on top of a selection the user is still extending.
             _selectWordAtOffset(textOffset);
-            _showContextMenu(
-              localPosition,
-              textOffset,
-              anchorToSelection: true,
-            );
           }
         };
         _dtap.addPointer(event);
